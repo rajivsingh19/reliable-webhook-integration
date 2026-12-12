@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Webhook Desk · Shipment Events</title>
+<style>
+:root{font:16px/1.55 system-ui,sans-serif;color:#172c35;background:#f1f5f5;--teal:#165c60;--line:#d8e3e3;--sub:#4a646d}*{box-sizing:border-box}body{margin:0}header{background:#fff;border-bottom:1px solid var(--line);padding:19px max(4vw,20px);display:flex;justify-content:space-between;align-items:center}header strong{font-size:20px;letter-spacing:-.035em}header a{text-decoration:none;color:var(--teal);font-size:14px;font-weight:700}main{max-width:1150px;margin:auto;padding:31px 24px 32px}h1{font:56px/1.05 Georgia,serif;letter-spacing:-.05em;margin:0 0 8px}.lead{margin:0;color:var(--sub)}.actions{display:flex;flex-wrap:wrap;gap:8px;margin:21px 0 17px}button{font:inherit;font-size:14px;font-weight:650;color:var(--teal);background:#fff;border:1px solid #96b6b6;border-radius:8px;padding:8px 12px;cursor:pointer}.primary{background:var(--teal);border-color:var(--teal);color:white}button:disabled{opacity:.6;cursor:wait}button:focus-visible,a:focus-visible{outline:3px solid #a2792b;outline-offset:3px}.summary{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:15px}.metric{padding:13px 16px;background:#fff;border:1px solid var(--line);border-radius:12px}.metric span,.metric strong{display:block}.metric span{font-size:13px;color:var(--sub)}.metric strong{font-size:28px;font-weight:720;line-height:1.2}.panel{background:#fff;border:1px solid var(--line);border-radius:15px;padding:17px 19px}.panel h2{font-size:18px;margin:0 0 8px}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap;font-size:14px}td,th{padding:10px 8px;border-bottom:1px solid var(--line)}th{font-size:12px;color:var(--sub)}td:first-child,th:first-child{padding-left:0}.mono{font:13px/1.5 ui-monospace,Consolas,monospace}.status{border-radius:99px;background:#dcefeb;color:#175549;display:inline-block;padding:2px 8px;font-size:12px;font-weight:720}.status[data-status=retrying]{background:#faebd4;color:#77490e}.status[data-status=queued]{background:#e6eef5;color:#244b6c}td button{padding:4px 8px;font-size:12px}.notice{font-size:13px;color:var(--sub);min-height:1.55em;margin:10px 0 0}footer{color:var(--sub);font-size:13px;margin:13px 0 0}@media(max-width:650px){main{padding:25px 12px}h1{font-size:43px}.panel,.metric{padding:10px}.summary{gap:6px}}
+</style>
+</head>
+<body>
+<header><strong>Webhook Desk</strong><a href="/docs">API documentation ↗</a></header>
+<main>
+  <h1>Shipment webhooks</h1>
+  <p class="lead">Send a sample delivery, simulate a temporary failure, or redeliver an event.</p>
+  <div class="actions"><button class="primary" id="send">Send sample event</button><button id="retry">Simulate temporary failure</button></div>
+  <div class="summary" aria-label="Recent event summary">
+    <div class="metric"><span>Shipments recorded</span><strong id="recorded">0</strong></div>
+    <div class="metric"><span>Worker retries</span><strong id="retries">0</strong></div>
+    <div class="metric"><span>Duplicate deliveries</span><strong id="duplicates">0</strong></div>
+  </div>
+  <section class="panel" aria-labelledby="activity"><h2 id="activity">Recent events</h2><div class="table-wrap"><table><thead><tr><th scope="col">Event ID</th><th scope="col">Shipment</th><th scope="col">Status</th><th scope="col">Attempts</th><th scope="col">Records written</th><th scope="col">Duplicates</th><th scope="col">Action</th></tr></thead><tbody id="events"></tbody></table></div><p class="notice" role="status" id="notice">Send a sample event to get started.</p></section>
+  <footer>Local portfolio demo · FastAPI / Celery / Redis</footer>
+</main>
+<script>
+const find = id => document.getElementById(id);
+const body = find('events');
+let busy = false;
+let refreshing = false;
+let previous = '';
+
+async function request(path, method = 'GET') {
+  const response = await fetch(path, { method });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.detail || 'The request failed.');
+  return payload;
+}
+
+function cell(row, text, className = '') {
+  const td = row.insertCell();
+  td.textContent = text;
+  td.className = className;
+  return td;
+}
+
+function render(events) {
+  const serialized = JSON.stringify(events);
+  if (serialized === previous) return;
+  previous = serialized;
+  find('recorded').textContent = events.reduce((total, event) => total + Number(event.effects), 0);
+  find('retries').textContent = events.reduce((total, event) => total + Math.max(0, Number(event.attempts) - 1), 0);
+  find('duplicates').textContent = events.reduce((total, event) => total + Number(event.duplicates), 0);
+  body.replaceChildren();
+  for (const event of events) {
+    const row = body.insertRow();
+    cell(row, event.event_id, 'mono');
+    cell(row, event.shipment, 'mono');
+    const pill = document.createElement('span');
+    pill.className = 'status';
+    pill.dataset.status = event.status;
+    pill.textContent = event.status[0].toUpperCase() + event.status.slice(1);
+    cell(row, '').append(pill);
+    cell(row, event.attempts);
+    cell(row, event.effects);
+    cell(row, event.duplicates);
+    const action = cell(row, '');
+    if (!event.event_id.startsWith('demo-')) continue;
+    const button = document.createElement('button');
+    button.textContent = 'Redeliver';
+    button.setAttribute('aria-label', `Redeliver ${event.event_id}`);
+    button.addEventListener('click', () => send(`/api/demo/events/${event.event_id}/redeliver`));
+    action.append(button);
+  }
+}
+
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try { render(await request('/api/demo/events')); }
+  catch { find('notice').textContent = 'Event activity is unavailable. Check the local Redis connection.'; }
+  finally { refreshing = false; }
+}
+
+async function send(path) {
+  if (busy) return;
+  busy = true;
+  find('send').disabled = find('retry').disabled = true;
+  try {
+    const result = await request(path, 'POST');
+    find('notice').textContent = result.duplicate ? 'Duplicate delivery accepted. The shipment record is unchanged.' : `Event ${result.event_id} accepted.`;
+    await refresh();
+  } catch (error) { find('notice').textContent = error.message; }
+  finally {
+    busy = false;
+    find('send').disabled = find('retry').disabled = false;
+  }
+}
+
+find('send').addEventListener('click', () => send('/api/demo/events'));
+find('retry').addEventListener('click', () => send('/api/demo/events?retry=true'));
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>
